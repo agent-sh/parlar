@@ -10,6 +10,9 @@ repository = "https://github.com/agent-sh/parlar"
 homepage = "https://github.com/agent-sh/parlar"
 rust-version = "1.91"
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
