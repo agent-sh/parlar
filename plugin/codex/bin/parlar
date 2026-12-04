@@ -9,9 +9,12 @@ if [ -n "$found" ]; then
     real=$(readlink -f "$found" 2>/dev/null || echo "$found")
     case "$real" in
         */npm/bin/parlar.js) npm_native=$(dirname "$real")/native/parlar ;;
-        # Windows npm writes a plain shim beside its node_modules instead of a symlink
-        *) [ -d "$(dirname "$found")/node_modules/@agent-sh/parlar/npm/bin/native" ] &&
-            npm_native=$(dirname "$found")/node_modules/@agent-sh/parlar/npm/bin/native/parlar ;;
+        # Windows npm writes a plain shim beside its node_modules instead of a symlink. The package
+        # is @avifen/parlar; it was @agent-sh/parlar up to 0.1.10
+        *) for scope in @avifen @agent-sh; do
+               native=$(dirname "$found")/node_modules/$scope/parlar/npm/bin/native
+               [ -d "$native" ] && { npm_native=$native/parlar; break; }
+           done ;;
     esac
 fi
 # the .exe names are Windows under Git Bash, which Claude Code runs hooks through

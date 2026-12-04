@@ -268,7 +268,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm install -g agnix
+      - run: npm install -g @avifen/agnix
       - run: agnix .
 
   plugins:

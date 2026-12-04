@@ -4,7 +4,7 @@
   <p>
     <a href="https://github.com/agent-sh/parlar/actions/workflows/ci.yml"><img src="https://github.com/agent-sh/parlar/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <a href="https://crates.io/crates/parlar"><img src="https://img.shields.io/crates/v/parlar.svg" alt="crates.io"></a>
-    <a href="https://www.npmjs.com/package/@agent-sh/parlar"><img src="https://img.shields.io/npm/v/@agent-sh/parlar.svg" alt="npm"></a>
+    <a href="https://www.npmjs.com/package/@avifen/parlar"><img src="https://img.shields.io/npm/v/@avifen/parlar.svg" alt="npm"></a>
     <a href="#license"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-yellow.svg" alt="License: MIT OR Apache-2.0"></a>
   </p>
 </div>
@@ -102,13 +102,16 @@ starts the service. `--no-service` skips the service.
 ### Option C: npm
 
 ```
-npm install -g @agent-sh/parlar
+npm install -g @avifen/parlar
 parlard fetch      # libmoonshine and the models, once
 parlard service    # systemd user service for this parlard
 ```
 
 The package downloads the release binaries for your machine and checks their sha256. If your npm
-blocks install scripts, add `--allow-scripts=@agent-sh/parlar`.
+blocks install scripts, add `--allow-scripts=@avifen/parlar`.
+
+From the next npm release the package is `@avifen/parlar`. The old name, `@agent-sh/parlar`, stays
+at 0.1.10.
 
 On Windows, the npm package ships everything, including the Visual C++ runtime and the floating
 indicator. Then run `parlard fetch` and `parlard service`, which starts parlard and the indicator

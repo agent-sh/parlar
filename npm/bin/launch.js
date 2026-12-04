@@ -12,7 +12,7 @@ module.exports = function launch(name) {
   const exe = process.platform === 'win32' ? `${name}.exe` : name;
   const bin = path.join(__dirname, 'native', exe);
   if (!fs.existsSync(bin)) {
-    console.error(`${name}: native binary missing at ${bin}; run npm rebuild -g @agent-sh/parlar`);
+    console.error(`${name}: native binary missing at ${bin}; run npm rebuild -g @avifen/parlar`);
     process.exit(127);
   }
   const child = spawn(bin, process.argv.slice(2), { stdio: 'inherit' });
