@@ -17,8 +17,9 @@
 ### Changed
 - The recognizer runs on its own thread, so a slow transcription at a pause no longer holds up
   the mic loop, the level meter or barge-in.
-- The npm package is now `@avifen/parlar`. `@agent-sh/parlar` stays at 0.1.10. The plugin
-  launchers find the native binary in either package.
+- The npm package is now `@avifen/parlar`. `@agent-sh/parlar` stays at 0.1.10. Uninstall the old
+  package before you install the new one (`npm uninstall -g @agent-sh/parlar`): both install the
+  same commands. The plugin launchers find the native binary in either package.
 
 ## [0.1.10] - 2026-10-04
 

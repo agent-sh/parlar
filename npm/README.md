@@ -20,7 +20,9 @@ Then, in Claude Code:
 If your npm blocks install scripts, add `--allow-scripts=@avifen/parlar`; without the script
 the package has no binaries.
 
-Versions up to 0.1.10 are on npm as `@agent-sh/parlar`, which stays at 0.1.10.
+Versions up to 0.1.10 are on npm as `@agent-sh/parlar`, which stays at 0.1.10. If you have it
+installed, run `npm uninstall -g @agent-sh/parlar` first: both packages install the same commands,
+and npm refuses to overwrite them.
 
 Builds: Linux x64 and arm64, Windows x64, macOS arm64 (in progress). The full documentation is
 in the [repository README](https://github.com/agent-sh/parlar#readme).

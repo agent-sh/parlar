@@ -110,8 +110,9 @@ parlard service    # systemd user service for this parlard
 The package downloads the release binaries for your machine and checks their sha256. If your npm
 blocks install scripts, add `--allow-scripts=@avifen/parlar`.
 
-From the next npm release the package is `@avifen/parlar`. The old name, `@agent-sh/parlar`, stays
-at 0.1.10.
+From the next npm release the package is `@avifen/parlar`. Until then, `@agent-sh/parlar` installs
+0.1.10, its last version. If you have the old package, run `npm uninstall -g @agent-sh/parlar`
+before you install the new one: both install the same commands, and npm refuses to overwrite them.
 
 On Windows, the npm package ships everything, including the Visual C++ runtime and the floating
 indicator. Then run `parlard fetch` and `parlard service`, which starts parlard and the indicator
