@@ -1,5 +1,5 @@
 {
-  "name": "@agent-sh/parlar",
+  "name": "@avifen/parlar",
   "version": "0.1.10",
   "description": "Voice conversation mode for Claude Code and Codex: talk to a running session and it answers out loud while it works.",
   "license": "MIT OR Apache-2.0",
@@ -48,5 +48,8 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

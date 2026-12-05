@@ -12,7 +12,7 @@ parlar ctl talk --session "$CODEX_THREAD_ID" --harness codex 2>&1 || echo PARLAR
 
 If the output contains PARLAR_SETUP_NEEDED, parlar is not installed or its daemon is not running.
 Do not call the say tool. Tell the user in two or three sentences what is missing: install with
-`npm install -g @agent-sh/parlar`, then `parlard fetch` and `parlard service`.
+`npm install -g @avifen/parlar`, then `parlard fetch` and `parlard service`.
 
 Otherwise voice mode is on and this session has voice focus. Greet the user out loud with the
 parlar say tool in one short sentence, then end your turn and wait for them to speak. If say

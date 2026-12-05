@@ -1,11 +1,11 @@
-# @agent-sh/parlar
+# @avifen/parlar
 
 npm package for [parlar](https://github.com/agent-sh/parlar): a voice conversation mode for Claude
 Code and Codex. Install it, and parlar and parlard come from the matching GitHub release, checked
 by sha256.
 
 ```
-npm install -g @agent-sh/parlar
+npm install -g @avifen/parlar
 parlard fetch      # speech models and libmoonshine, about 800 MB, once
 parlard service    # run parlard as a systemd user service
 ```
@@ -17,7 +17,7 @@ Then, in Claude Code:
 /plugin install parlar@parlar
 ```
 
-If your npm blocks install scripts, add `--allow-scripts=@agent-sh/parlar`; without the script
+If your npm blocks install scripts, add `--allow-scripts=@avifen/parlar`; without the script
 the package has no binaries.
 
 Linux only, x64 and arm64. The full documentation is in the
