@@ -98,6 +98,9 @@ pub struct State {
     next_waiter: u64,
     active: bool,
     mic_muted: bool,
+    /// Voice-triggered soft mute: mic stays open only to listen for standalone "unmute" or
+    /// "stop the conversation", silently ignoring all other speech.
+    soft_muted: bool,
     voice_off: bool,
     speaking: bool,
     listening: bool,
@@ -112,6 +115,8 @@ pub struct State {
     cut: Option<String>,
     /// The last utterance delivered and when, so a quick follow-up is marked as its continuation.
     last_heard: Option<(UtteranceId, u64, std::time::Instant)>,
+    /// Pending interactive voice session switch ("switch session" -> waiting for number/name).
+    pending_switch: Option<(Vec<SessionInfo>, std::time::Instant)>,
     /// Focus saved from before a restart, waiting for that session's hooks to show up again.
     restore_focus: Option<String>,
     ui: broadcast::Sender<Ui>,
@@ -128,6 +133,7 @@ impl State {
             // the mic stays closed until a person starts the conversation
             active: false,
             mic_muted: false,
+            soft_muted: false,
             voice_off: false,
             speaking: false,
             listening: false,
@@ -136,6 +142,7 @@ impl State {
             voice_gate: Arc::new(AtomicBool::new(false)),
             cut: None,
             last_heard: None,
+            pending_switch: None,
             restore_focus: None,
             ui,
         }
@@ -260,7 +267,11 @@ impl State {
     }
 
     fn emit_phase(&self) {
-        let _ = self.ui.send(Ui::Phase { phase: self.phase(), mic_muted: self.mic_muted, voice_off: self.voice_off });
+        let _ = self.ui.send(Ui::Phase {
+            phase: self.phase(),
+            mic_muted: self.mic_muted || self.soft_muted,
+            voice_off: self.voice_off,
+        });
     }
 
     /// Take the pending utterances for delivery, with the voice mode reminder on the first one
@@ -318,7 +329,7 @@ impl State {
         StateReport {
             phase: self.phase(),
             active: self.active,
-            mic_muted: self.mic_muted,
+            mic_muted: self.mic_muted || self.soft_muted,
             voice_off: self.voice_off,
             sessions: self
                 .sessions
@@ -840,6 +851,8 @@ impl Daemon {
                 st.move_focus(i);
                 st.active = true;
                 st.mic_muted = false;
+                st.soft_muted = false;
+                st.pending_switch = None;
                 st.sync_gate();
                 st.release_held();
                 st.emit_phase();
@@ -850,6 +863,13 @@ impl Daemon {
                 let mut st = self.state.lock().await;
                 if !st.active || st.mic_muted {
                     return Response::Error { message: "voice mode is off or the mic is muted".into() };
+                }
+                if let ControlReply::Handled { speak } = st.handle_voice_control(&text) {
+                    drop(st);
+                    if let Some(line) = speak {
+                        self.announce(line).await;
+                    }
+                    return Response::Heard { id: 0, delivered_to: Some("parlar".into()) };
                 }
                 let (id, delivered_to) = st.deliver(text.clone(), heard);
                 // the same answer the mic path gives, so tests through `ctl hear` see it too
@@ -893,9 +913,16 @@ impl Daemon {
                     }
                     // waiters stay armed while stopped, so starting again can wake an idle session
                     st.active = a;
+                    if !a {
+                        st.soft_muted = false;
+                        st.pending_switch = None;
+                    }
                 }
                 if let Some(m) = mic_muted {
                     st.mic_muted = m;
+                    if !m {
+                        st.soft_muted = false;
+                    }
                 }
                 if let Some(v) = voice_off {
                     st.voice_off = v;
@@ -1109,6 +1136,169 @@ impl State {
         Some(self.deliver(text, heard).0)
     }
 
+    /// True when the focused session is mid-turn and holds queued speech waiting for its next hook.
+    pub fn focused_queued(&self) -> bool {
+        let Some(k) = self.focus else { return false };
+        self.sessions.iter().find(|s| s.key == k).is_some_and(|s| s.in_turn && !s.pending.is_empty())
+    }
+
+    pub fn voice_off(&self) -> bool {
+        self.voice_off
+    }
+
+    /// Handle global standalone voice control commands (mute, unmute, stop the conversation,
+    /// switch session) directly inside parlard so they work across every harness even if the
+    /// focused session is idle.
+    pub fn handle_voice_control(&mut self, text: &str) -> ControlReply {
+        use crate::format::{SessionChoice, VoiceCommand};
+
+        if !self.active || self.mic_muted {
+            return ControlReply::PassThrough;
+        }
+
+        if self.soft_muted {
+            return match format::voice_command(text) {
+                Some(VoiceCommand::Unmute) => {
+                    self.soft_muted = false;
+                    let _ = self.ui.send(Ui::Notice { text: "Unmuted".into() });
+                    self.emit_phase();
+                    ControlReply::Handled { speak: Some("Unmuted.".into()) }
+                }
+                Some(VoiceCommand::StopConversation) => {
+                    self.soft_muted = false;
+                    self.pending_switch = None;
+                    self.active = false;
+                    self.sync_gate();
+                    self.release_held();
+                    self.emit_phase();
+                    self.save();
+                    let _ = self.ui.send(Ui::Notice { text: "Voice conversation stopped".into() });
+                    ControlReply::Handled { speak: None }
+                }
+                _ if format::is_stop(text) && text.split_whitespace().count() <= 2 => {
+                    self.soft_muted = false;
+                    self.pending_switch = None;
+                    self.active = false;
+                    self.sync_gate();
+                    self.release_held();
+                    self.emit_phase();
+                    self.save();
+                    let _ = self.ui.send(Ui::Notice { text: "Voice conversation stopped".into() });
+                    ControlReply::Handled { speak: None }
+                }
+                _ => ControlReply::Handled { speak: None },
+            };
+        }
+
+        // Handle follow-up choice after "switch session"
+        if let Some((list, expires)) = self.pending_switch.take()
+            && std::time::Instant::now() <= expires
+        {
+            match format::match_session_choice(text, &list) {
+                SessionChoice::Cancel => {
+                    return ControlReply::Handled { speak: Some("Okay, staying here.".into()) };
+                }
+                SessionChoice::Picked(target) => {
+                    let msg = self.switch_focus_by_info(target);
+                    return ControlReply::Handled { speak: Some(msg) };
+                }
+                SessionChoice::NoMatch => {
+                    // Fall through to treat as a normal command or utterance
+                }
+            }
+        }
+
+        let Some(cmd) = format::voice_command(text) else {
+            return ControlReply::PassThrough;
+        };
+
+        match cmd {
+            VoiceCommand::Mute => {
+                self.soft_muted = true;
+                self.pending_switch = None;
+                if let Some(k) = self.focus
+                    && let Some(s) = self.sessions.iter_mut().find(|s| s.key == k)
+                {
+                    s.pending.clear();
+                }
+                let _ = self.ui.send(Ui::Notice { text: "Muted (say 'unmute' to resume)".into() });
+                self.emit_phase();
+                ControlReply::Handled { speak: Some("Muted. Say unmute when you want me back.".into()) }
+            }
+            VoiceCommand::Unmute => {
+                self.soft_muted = false;
+                self.mic_muted = false;
+                self.sync_gate();
+                self.emit_phase();
+                ControlReply::Handled { speak: Some("Already unmuted.".into()) }
+            }
+            VoiceCommand::StopConversation => {
+                self.active = false;
+                self.soft_muted = false;
+                self.pending_switch = None;
+                self.sync_gate();
+                self.release_held();
+                self.emit_phase();
+                self.save();
+                let _ = self.ui.send(Ui::Notice { text: "Voice conversation stopped".into() });
+                ControlReply::Handled { speak: None }
+            }
+            VoiceCommand::ListSessions => {
+                let list = self.named_sessions();
+                let spoken = format::describe_sessions(&list);
+                if list.len() > 1 {
+                    self.pending_switch = Some((list, std::time::Instant::now() + Duration::from_secs(25)));
+                }
+                ControlReply::Handled { speak: Some(spoken) }
+            }
+            VoiceCommand::SwitchSession { target, explicit } => {
+                let list = self.named_sessions();
+                match format::match_session_choice(&target, &list) {
+                    SessionChoice::Picked(chosen) => {
+                        let msg = self.switch_focus_by_info(chosen);
+                        ControlReply::Handled { speak: Some(msg) }
+                    }
+                    _ if explicit => {
+                        let spoken = format!("I could not find {target}. {}", format::describe_sessions(&list));
+                        if list.len() > 1 {
+                            self.pending_switch = Some((list, std::time::Instant::now() + Duration::from_secs(25)));
+                        }
+                        ControlReply::Handled { speak: Some(spoken) }
+                    }
+                    _ => ControlReply::PassThrough,
+                }
+            }
+        }
+    }
+
+    fn named_sessions(&self) -> Vec<SessionInfo> {
+        self.report().sessions.into_iter().filter(|s| s.session.is_some()).collect()
+    }
+
+    fn switch_focus_by_info(&mut self, target: &SessionInfo) -> String {
+        let Some(sid) = target.session.as_deref() else {
+            return "That session is not ready yet.".into();
+        };
+        let Some(i) = self.sessions.iter().position(|s| s.session.as_deref() == Some(sid)) else {
+            return "That session is no longer open.".into();
+        };
+        self.move_focus(i);
+        self.release_held();
+        self.emit_phase();
+        self.save();
+        let name = format::folder_name(&self.sessions[i].cwd);
+        let name = if name.is_empty() { "session" } else { name };
+        let harness = format::harness_label(self.sessions[i].harness);
+        let needs_wake = self.sessions[i].waiter.is_none()
+            && matches!(self.sessions[i].harness, Harness::Antigravity | Harness::Codex | Harness::Other);
+        let _ = self.ui.send(Ui::Notice { text: format!("Switched voice to {name} ({harness})") });
+        if needs_wake {
+            format!("Switched to {name} on {harness}. Send one message there to wake its voice loop.")
+        } else {
+            format!("Switched to {name} on {harness}.")
+        }
+    }
+
     /// When the focused session is stuck in a long tool call, the user's words wait for it to end
     /// (no harness lets a hook into a running call). Says so once per call, in parlar's own
     /// voice, so the user is not left talking to silence. `text` is what they just said.
@@ -1139,6 +1329,13 @@ impl State {
     pub fn ui(&self) -> broadcast::Sender<Ui> {
         self.ui.clone()
     }
+}
+
+/// Result of checking an utterance for a global voice control command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlReply {
+    PassThrough,
+    Handled { speak: Option<String> },
 }
 
 /// parlar's own answer to words heard during a long tool call, and the call it is about.
@@ -1747,5 +1944,41 @@ mod tests {
             }
             r => panic!("{r:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn global_voice_commands_mute_unmute_switch_and_stop() {
+        let d = Arc::new(Daemon::new(Arc::new(Queue::new(Engine::Silent))));
+        let a = talking_to(&d, "a", 1001).await;
+        let b =
+            Origin { session: Some("b".into()), pids: vec![1, 1002], harness_pid: Some(1002), ..Default::default() };
+        d.handle(Request::Attach {
+            origin: b.clone(),
+            harness: Harness::Antigravity,
+            cwd: "/w/other".into(),
+            mcp: false,
+        })
+        .await;
+
+        // soft mute drops normal speech until standalone unmute
+        d.handle(Request::Hear { text: "Mute.".into(), heard: None }).await;
+        assert!(d.state.lock().await.report().mic_muted);
+        d.handle(Request::Hear { text: "should be ignored".into(), heard: None }).await;
+        match d.handle(Request::Claim { origin: a.clone(), at_stop: false }).await {
+            Response::Utterances { items, .. } => assert!(items.is_empty()),
+            r => panic!("{r:?}"),
+        }
+        d.handle(Request::Hear { text: "Unmute.".into(), heard: None }).await;
+        assert!(!d.state.lock().await.report().mic_muted);
+
+        // interactive session switch moves focus to session 2
+        d.handle(Request::Hear { text: "Switch session.".into(), heard: None }).await;
+        d.handle(Request::Hear { text: "Two.".into(), heard: None }).await;
+        let rep = d.state.lock().await.report();
+        assert!(rep.sessions.iter().any(|s| s.session.as_deref() == Some("b") && s.focused));
+
+        // stop the conversation turns voice mode off globally
+        d.handle(Request::Hear { text: "Stop the conversation.".into(), heard: None }).await;
+        assert!(!d.state.lock().await.report().active);
     }
 }

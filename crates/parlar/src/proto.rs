@@ -26,6 +26,8 @@ pub struct Utterance {
 pub enum Harness {
     Claude,
     Codex,
+    Opencode,
+    Antigravity,
     Other,
 }
 

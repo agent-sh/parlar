@@ -1,6 +1,6 @@
 //! Text that crosses the boundary to the model or to the speaker.
 
-use crate::proto::Utterance;
+use crate::proto::{Harness, SessionInfo, Utterance};
 
 /// MCP server instructions. Codex prioritizes the first 512 characters and Claude Code truncates
 /// at 2048, so the load-bearing rule comes first.
@@ -158,6 +158,249 @@ pub fn is_stop(text: &str) -> bool {
     STOP_WORDS.iter().any(|w| {
         t.strip_prefix(w).is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
     })
+}
+
+/// Global standalone voice control commands handled directly by parlard across every harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceCommand {
+    Mute,
+    Unmute,
+    StopConversation,
+    ListSessions,
+    SwitchSession { target: String, explicit: bool },
+}
+
+const MUTE_PHRASES: &[&str] =
+    &["mute", "mute me", "mute mic", "mute the mic", "mute microphone", "mute the microphone"];
+
+const UNMUTE_PHRASES: &[&str] =
+    &["unmute", "unmute me", "unmute mic", "unmute the mic", "unmute microphone", "unmute the microphone", "mute off"];
+
+const STOP_CONV_PHRASES: &[&str] = &[
+    "stop the conversation",
+    "end the conversation",
+    "stop conversation",
+    "end conversation",
+    "stop listening",
+    "turn off voice",
+    "turn off voice mode",
+    "stop voice",
+    "stop voice mode",
+    "stop parlar",
+];
+
+const LIST_SESSIONS_PHRASES: &[&str] = &[
+    "switch session",
+    "switch sessions",
+    "change session",
+    "which sessions are open",
+    "what sessions are open",
+    "list sessions",
+    "list open sessions",
+    "show sessions",
+    "show open sessions",
+];
+
+fn normalize_control(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '\'' {
+            cleaned.push(c.to_ascii_lowercase());
+        } else {
+            cleaned.push(' ');
+        }
+    }
+    let mut words: Vec<&str> = cleaned.split_whitespace().collect();
+    while words.first().is_some_and(|w| {
+        matches!(
+            *w,
+            "please"
+                | "okay"
+                | "ok"
+                | "hey"
+                | "parlar"
+                | "um"
+                | "uh"
+                | "oh"
+                | "ah"
+                | "hm"
+                | "hmm"
+                | "so"
+                | "well"
+                | "the"
+                | "a"
+        )
+    }) {
+        words.remove(0);
+    }
+    while words.last().is_some_and(|w| matches!(*w, "please" | "oh" | "uh" | "um" | "ah")) {
+        words.pop();
+    }
+    words.join(" ")
+}
+
+/// Detect standalone voice control commands. Never triggers when embedded in a normal sentence.
+pub fn voice_command(raw: &str) -> Option<VoiceCommand> {
+    let t = normalize_control(raw);
+    if t.is_empty() {
+        return None;
+    }
+    if MUTE_PHRASES.contains(&t.as_str()) {
+        return Some(VoiceCommand::Mute);
+    }
+    if UNMUTE_PHRASES.contains(&t.as_str()) {
+        return Some(VoiceCommand::Unmute);
+    }
+    if STOP_CONV_PHRASES.contains(&t.as_str()) {
+        return Some(VoiceCommand::StopConversation);
+    }
+    if LIST_SESSIONS_PHRASES.contains(&t.as_str()) {
+        return Some(VoiceCommand::ListSessions);
+    }
+
+    for prefix in [
+        "switch session to ",
+        "switch the session to ",
+        "change session to ",
+        "change the session to ",
+        "switch to session ",
+        "talk to session ",
+        "move to session ",
+        "go to session ",
+        "switch session ",
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let target = rest.trim();
+            if !target.is_empty() {
+                return Some(VoiceCommand::SwitchSession { target: target.to_string(), explicit: true });
+            }
+        }
+    }
+
+    for prefix in ["switch to ", "talk to ", "focus on ", "focus "] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            let target = rest.trim();
+            if !target.is_empty() && target.split_whitespace().count() <= 3 {
+                return Some(VoiceCommand::SwitchSession { target: target.to_string(), explicit: false });
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionChoice<'a> {
+    Picked(&'a SessionInfo),
+    Cancel,
+    NoMatch,
+}
+
+fn ordinal_index(word: &str) -> Option<usize> {
+    match word {
+        "1" | "one" | "first" => Some(1),
+        "2" | "two" | "second" => Some(2),
+        "3" | "three" | "third" => Some(3),
+        "4" | "four" | "fourth" => Some(4),
+        "5" | "five" | "fifth" => Some(5),
+        "6" | "six" | "sixth" => Some(6),
+        "7" | "seven" | "seventh" => Some(7),
+        "8" | "eight" | "eighth" => Some(8),
+        "9" | "nine" | "ninth" => Some(9),
+        _ => None,
+    }
+}
+
+pub fn folder_name(cwd: &str) -> &str {
+    cwd.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(cwd)
+}
+
+pub fn harness_label(h: Harness) -> &'static str {
+    match h {
+        Harness::Claude => "claude",
+        Harness::Codex => "codex",
+        Harness::Opencode => "opencode",
+        Harness::Antigravity => "antigravity",
+        Harness::Other => "other",
+    }
+}
+
+pub fn match_session_choice<'a>(raw: &str, sessions: &'a [SessionInfo]) -> SessionChoice<'a> {
+    let t = normalize_control(raw);
+    if t.is_empty() {
+        return SessionChoice::NoMatch;
+    }
+    if matches!(t.as_str(), "cancel" | "never mind" | "nevermind" | "stay" | "stay here" | "keep this" | "none" | "no")
+    {
+        return SessionChoice::Cancel;
+    }
+
+    // Try number / ordinal choice ("2", "two", "the second one", "number two", "session 2")
+    let mut num_words: Vec<&str> = t.split_whitespace().collect();
+    while num_words.first().is_some_and(|w| {
+        matches!(*w, "the" | "number" | "session" | "option" | "pick" | "choose" | "switch" | "go" | "talk" | "to")
+    }) {
+        num_words.remove(0);
+    }
+    while num_words.last().is_some_and(|w| matches!(*w, "one" | "session")) && num_words.len() > 1 {
+        num_words.pop();
+    }
+    if num_words.len() == 1
+        && let Some(idx) = ordinal_index(num_words[0])
+        && idx >= 1
+        && idx <= sessions.len()
+    {
+        return SessionChoice::Picked(&sessions[idx - 1]);
+    }
+
+    let mut target_words: Vec<&str> = t.split_whitespace().collect();
+    while target_words
+        .first()
+        .is_some_and(|w| matches!(*w, "the" | "session" | "pick" | "choose" | "switch" | "go" | "talk" | "to"))
+    {
+        target_words.remove(0);
+    }
+    let target = target_words.join(" ");
+    if target.is_empty() {
+        return SessionChoice::NoMatch;
+    }
+
+    if let Some(s) = sessions.iter().find(|s| folder_name(&s.cwd).to_lowercase() == target) {
+        return SessionChoice::Picked(s);
+    }
+    if let Some(s) = sessions.iter().find(|s| folder_name(&s.cwd).to_lowercase().contains(&target)) {
+        return SessionChoice::Picked(s);
+    }
+    if let Some(s) = sessions.iter().find(|s| harness_label(s.harness) == target) {
+        return SessionChoice::Picked(s);
+    }
+    if let Some(s) = sessions
+        .iter()
+        .find(|s| format!("{} {}", folder_name(&s.cwd), harness_label(s.harness)).to_lowercase().contains(&target))
+    {
+        return SessionChoice::Picked(s);
+    }
+    SessionChoice::NoMatch
+}
+
+pub fn describe_sessions(sessions: &[SessionInfo]) -> String {
+    if sessions.is_empty() {
+        return "No sessions are attached right now.".into();
+    }
+    if sessions.len() == 1 {
+        let s = &sessions[0];
+        return format!("Only one session is open: {} on {}.", folder_name(&s.cwd), harness_label(s.harness));
+    }
+    let parts: Vec<String> = sessions
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let name = folder_name(&s.cwd);
+            let name = if name.is_empty() { "session" } else { name };
+            let mark = if s.focused { ", current" } else { "" };
+            format!("{}, {} on {}{}", i + 1, name, harness_label(s.harness), mark)
+        })
+        .collect();
+    format!("You have {} sessions open. {}. Say a number or name to switch.", sessions.len(), parts.join(". "))
 }
 
 /// Make agent text safe to speak: drop markdown, code, URLs, and shorten paths. This is the
@@ -329,5 +572,52 @@ mod tests {
         };
         let s = utterances(&[u]);
         assert!(s.starts_with("[voice u3] open the router file\n(heard: "));
+    }
+
+    #[test]
+    fn voice_commands_match_standalone_only() {
+        assert_eq!(voice_command("Mute."), Some(VoiceCommand::Mute));
+        assert_eq!(voice_command("Oh. Mute."), Some(VoiceCommand::Mute));
+        assert_eq!(voice_command("The. Unmute."), Some(VoiceCommand::Unmute));
+        assert_eq!(voice_command("please mute the mic"), Some(VoiceCommand::Mute));
+        assert_eq!(voice_command("unmute"), Some(VoiceCommand::Unmute));
+        assert_eq!(voice_command("Stop the conversation."), Some(VoiceCommand::StopConversation));
+        assert_eq!(voice_command("switch session"), Some(VoiceCommand::ListSessions));
+        assert_eq!(
+            voice_command("switch session to opencode"),
+            Some(VoiceCommand::SwitchSession { target: "opencode".into(), explicit: true })
+        );
+        assert_eq!(voice_command("stop"), None);
+        assert_eq!(voice_command("if I say mute it should mute"), None);
+        assert_eq!(voice_command("don't stop the conversation yet"), None);
+    }
+
+    #[test]
+    fn match_session_choice_handles_numbers_names_and_cancel() {
+        let list = vec![
+            SessionInfo {
+                session: Some("s1".into()),
+                harness: Harness::Opencode,
+                cwd: "/Users/me/projects/parlar".into(),
+                focused: true,
+                pending: 0,
+                waiting: true,
+            },
+            SessionInfo {
+                session: Some("s2".into()),
+                harness: Harness::Antigravity,
+                cwd: "/Users/me/projects/keel".into(),
+                focused: false,
+                pending: 0,
+                waiting: false,
+            },
+        ];
+        assert_eq!(match_session_choice("two", &list), SessionChoice::Picked(&list[1]));
+        assert_eq!(match_session_choice("the second one", &list), SessionChoice::Picked(&list[1]));
+        assert_eq!(match_session_choice("antigravity", &list), SessionChoice::Picked(&list[1]));
+        assert_eq!(match_session_choice("keel", &list), SessionChoice::Picked(&list[1]));
+        assert_eq!(match_session_choice("cancel", &list), SessionChoice::Cancel);
+        assert!(describe_sessions(&list).contains("1, parlar on opencode, current"));
+        assert!(describe_sessions(&list).contains("2, keel on antigravity"));
     }
 }

@@ -102,10 +102,11 @@ fn call(daemon: &mut Option<Client>, harness: Harness, msg: &Value) -> Value {
     };
     let kind: SayKind = args.get("kind").and_then(|k| serde_json::from_value(k.clone()).ok()).unwrap_or_default();
     // Codex sends its session id with every call; Claude Code does not, and is matched by pid
-    let session = ["/params/_meta/sessionId", "/params/_meta/threadId"]
+    let session = ["/params/_meta/sessionId", "/params/_meta/threadId", "/params/_meta/conversationId"]
         .iter()
         .find_map(|p| msg.pointer(p).and_then(Value::as_str))
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| std::env::var("ANTIGRAVITY_CONVERSATION_ID").ok().filter(|s| !s.is_empty()));
     let req = Request::Say { origin: mcp_origin(session), text: text.to_string(), kind };
     // the daemon may have started or restarted since the last call
     for attempt in 0..2 {
