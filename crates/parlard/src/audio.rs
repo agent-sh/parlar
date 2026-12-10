@@ -279,7 +279,8 @@ impl Mic {
                 } else if !was {
                     let want = m.want.lock().unwrap().clone();
                     if let Err(e) = m.open(want.as_deref()).or_else(|_| m.open(None)) {
-                        eprintln!("mic: {e:#}");
+                        eprintln!("mic: {e:#}; retrying");
+                        m.reopen_later();
                     }
                 }
                 was = on;
@@ -437,6 +438,23 @@ impl Player {
     pub fn push(&self, pcm: &[f32], from_rate: u32) {
         let out = resample(pcm, from_rate, VOICE_RATE);
         self.buf.lock().unwrap().extend(out);
+    }
+    /// Play a brief, soft two-note earcon to confirm an utterance was heard while busy.
+    pub fn chime(&self) {
+        use std::f32::consts::TAU;
+        let sr = VOICE_RATE as f32;
+        let notes: &[(f32, usize)] =
+            &[(659.25, (VOICE_RATE as usize) * 55 / 1000), (880.0, (VOICE_RATE as usize) * 85 / 1000)];
+        let mut pcm = Vec::with_capacity((VOICE_RATE as usize) * 150 / 1000);
+        for &(freq, len) in notes {
+            for i in 0..len {
+                let t = i as f32 / sr;
+                let attack = (i as f32 / (sr * 0.006)).min(1.0);
+                let decay = (-t * 28.0).exp();
+                pcm.push((TAU * freq * t).sin() * attack * decay * 0.14);
+            }
+        }
+        self.buf.lock().unwrap().extend(pcm);
     }
     pub fn queued_secs(&self) -> f32 {
         self.buf.lock().unwrap().len() as f32 / VOICE_RATE as f32

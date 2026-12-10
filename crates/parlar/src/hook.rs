@@ -42,11 +42,26 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
     let input: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-    let session = input.get("session_id").and_then(Value::as_str).map(str::to_string);
+    let session = input
+        .get("session_id")
+        .or_else(|| input.get("conversationId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut o = origin(session);
-    o.cwd = input.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+    o.cwd = input
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+        .or_else(|| input.pointer("/workspacePaths/0").and_then(Value::as_str).filter(|c| !c.is_empty()))
+        .map(str::to_string);
     o.harness = Some(harness);
-    o.transcript = input.get("transcript_path").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_string);
+    o.transcript = input
+        .get("transcript_path")
+        .or_else(|| input.get("transcriptPath"))
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
     if event == Event::Wait || event == Event::WaitParked {
         if headless() {
             return Ok(0);
@@ -63,15 +78,21 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
 
     match event {
         Event::SessionStart => {
-            let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
+            let cwd = o.cwd.clone().unwrap_or_default();
             let r = c.call(&Request::Attach { origin: o, harness, cwd, mcp: false }, quick)?;
             if let Response::Attached { active: true, focused: true } = r {
-                print_json(&json!({
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart",
-                        "additionalContext": format::ACTIVATED,
-                    }
-                }));
+                if harness == Harness::Antigravity {
+                    print_json(&json!({
+                        "injectSteps": [{ "systemMessage": { "systemMessage": format::ACTIVATED } }]
+                    }));
+                } else {
+                    print_json(&json!({
+                        "hookSpecificOutput": {
+                            "hookEventName": "SessionStart",
+                            "additionalContext": format::ACTIVATED,
+                        }
+                    }));
+                }
             }
         }
         Event::SessionEnd => {
@@ -81,12 +102,23 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
         }
         Event::Prompt => {
             // attach again: a session that started before parlard gets its folder and harness
-            let cwd = input.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
+            let cwd = o.cwd.clone().unwrap_or_default();
             c.call(&Request::Attach { origin: o.clone(), harness, cwd, mcp: false }, quick)?;
             c.call(
-                &Request::Event { origin: o, event: TurnEvent::TurnStart, tool: None, detail: None, call: None },
+                &Request::Event {
+                    origin: o.clone(),
+                    event: TurnEvent::TurnStart,
+                    tool: None,
+                    detail: None,
+                    call: None,
+                },
                 quick,
             )?;
+            if harness == Harness::Antigravity
+                && let Some(step) = antigravity_transcript_step(&mut c, &o)
+            {
+                print_json(&json!({ "injectSteps": [step] }));
+            }
         }
         Event::PreTool => {
             let tool = tool_name(&input);
@@ -101,13 +133,17 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
                     "The user asked you to stop, so this tool call was not run.\n{}",
                     delivery(harness, &items)
                 );
-                print_json(&json!({
-                    "hookSpecificOutput": {
-                        "hookEventName": "PreToolUse",
-                        "permissionDecision": "deny",
-                        "permissionDecisionReason": reason,
-                    }
-                }));
+                if harness == Harness::Antigravity {
+                    print_json(&json!({ "decision": "deny", "reason": reason }));
+                } else {
+                    print_json(&json!({
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": reason,
+                        }
+                    }));
+                }
             }
         }
         Event::PostTool | Event::PostToolFailure => {
@@ -122,6 +158,19 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
                 return Ok(0);
             }
             let items = items(c.call(&Request::Claim { origin: o.clone(), at_stop: false }, quick)?);
+            if harness == Harness::Antigravity {
+                let mut steps = Vec::new();
+                if let Some(step) = antigravity_transcript_step(&mut c, &o) {
+                    steps.push(step);
+                }
+                if !items.is_empty() {
+                    steps.push(json!({ "userMessage": delivery(harness, &items) }));
+                }
+                if !steps.is_empty() {
+                    print_json(&json!({ "injectSteps": steps }));
+                }
+                return Ok(0);
+            }
             let mut out = Map::new();
             if !items.is_empty() {
                 let name = if event == Event::PostTool { "PostToolUse" } else { "PostToolUseFailure" };
@@ -140,7 +189,8 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
             let items = items(c.call(&Request::Claim { origin: o.clone(), at_stop: true }, quick)?);
             let mut out = Map::new();
             if !items.is_empty() {
-                out.insert("decision".into(), json!("block"));
+                let decision = if harness == Harness::Antigravity { "continue" } else { "block" };
+                out.insert("decision".into(), json!(decision));
                 out.insert("reason".into(), json!(delivery(harness, &items)));
             }
             if shows {
@@ -149,13 +199,32 @@ pub fn run(event: Event, harness: Harness) -> Result<i32> {
             print_map(out);
         }
         Event::StopWait => {
+            // Antigravity: when the user cancelled the turn, notify parlard and let Stop finish
+            if harness == Harness::Antigravity
+                && input.get("terminationReason").and_then(Value::as_str) == Some("USER_CANCELED")
+            {
+                c.call(
+                    &Request::Event { origin: o, event: TurnEvent::Interrupted, tool: None, detail: None, call: None },
+                    quick,
+                )?;
+                return Ok(0);
+            }
             c.call(&Request::TurnEnd { origin: o.clone(), last_message: last_message(&input) }, quick)?;
             // this waiter holds the turn open; parlard only lets it wait while the conversation
             // is on and this session has focus, and releases it when either changes
             drop(c);
             let items = wait_for(&o, true, false);
             if !items.is_empty() {
-                print_json(&json!({ "decision": "block", "reason": delivery(harness, &items) }));
+                if harness == Harness::Antigravity {
+                    // PreInvocation immediately runs next and injects the spoken line from
+                    // parlard's transcript as a visible userMessage in the terminal.
+                    print_json(&json!({
+                        "decision": "continue",
+                        "reason": "The user just spoke. Answer their [voice] message out loud with the parlar say tool and also write the short reply in text so it is visible in the terminal."
+                    }));
+                } else {
+                    print_json(&json!({ "decision": "block", "reason": delivery(harness, &items) }));
+                }
             }
         }
         Event::Interrupt => {
@@ -223,6 +292,22 @@ fn wait_for(o: &Origin, holds_turn: bool, parked: bool) -> Vec<Utterance> {
     }
 }
 
+/// Format pending spoken user lines as an Antigravity userMessage step so what the user said
+/// appears visibly in the Antigravity terminal.
+fn antigravity_transcript_step(c: &mut Client, o: &Origin) -> Option<Value> {
+    let Ok(Response::Transcript { lines }) =
+        c.call(&Request::Transcript { origin: o.clone(), rows: false }, Some(QUICK))
+    else {
+        return None;
+    };
+    let user_lines: Vec<String> =
+        lines.iter().filter_map(|l| l.strip_prefix("you: ").map(|rest| format!("[voice] {rest}"))).collect();
+    if user_lines.is_empty() {
+        return None;
+    }
+    Some(json!({ "userMessage": user_lines.join("\n") }))
+}
+
 /// Add the conversation lines not yet printed as the hook's system message.
 fn show(c: &mut Client, o: &Origin, out: &mut Map<String, Value>) {
     // the Claude Code strip module sets PARLAR_ROWS and draws what was heard and said itself
@@ -238,7 +323,11 @@ fn show(c: &mut Client, o: &Origin, out: &mut Map<String, Value>) {
 /// as replaceable developer context inside the same turn, where transcript-style tags read as
 /// lines to continue; it arrives as Harness::Other and gets explicit newest-message wording.
 fn delivery(harness: Harness, items: &[Utterance]) -> String {
-    if harness == Harness::Other { format::latest_spoken(items) } else { format::utterances(items) }
+    if matches!(harness, Harness::Other | Harness::Antigravity) {
+        format::latest_spoken(items)
+    } else {
+        format::utterances(items)
+    }
 }
 
 fn items(r: Response) -> Vec<Utterance> {
@@ -257,18 +346,18 @@ fn last_message(input: &Value) -> Option<String> {
 }
 
 fn tool_name(input: &Value) -> Option<String> {
-    input.get("tool_name").and_then(Value::as_str).map(str::to_string)
+    input.get("tool_name").or_else(|| input.pointer("/toolCall/name")).and_then(Value::as_str).map(str::to_string)
 }
 
 /// What a tool call does, to name it out loud: Claude Code's shell tool carries the agent's own
 /// `description`. Codex's shell tool sends only the command, so a short plain one is named
 /// ("running cargo test"); anything longer stays unnamed rather than read out as code.
 fn tool_detail(input: &Value) -> Option<String> {
-    let args = input.get("tool_input")?;
+    let args = input.get("tool_input").or_else(|| input.pointer("/toolCall/args"))?;
     if let Some(d) = ["description", "justification"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)) {
         return Some(d.to_string());
     }
-    let cmd = args.get("command").and_then(Value::as_str)?.trim();
+    let cmd = args.get("command").or_else(|| args.get("CommandLine")).and_then(Value::as_str)?.trim();
     let plain = |c: char| c.is_ascii_alphanumeric() || " -_.".contains(c);
     (!cmd.is_empty() && cmd.len() <= 32 && cmd.chars().all(plain)).then(|| format!("running {cmd}"))
 }
@@ -276,10 +365,18 @@ fn tool_detail(input: &Value) -> Option<String> {
 /// Pairs a tool call's start with its end. A harness without ids gets one shared id, so any end
 /// closes every open call.
 fn call_id(input: &Value) -> String {
-    input.get("tool_use_id").and_then(Value::as_str).unwrap_or("main").to_string()
+    input
+        .get("tool_use_id")
+        .or_else(|| input.pointer("/toolCall/id"))
+        .and_then(Value::as_str)
+        .unwrap_or("main")
+        .to_string()
 }
 
 fn tool_failed(input: &Value) -> bool {
+    if input.get("error").and_then(Value::as_str).is_some_and(|e| !e.is_empty()) {
+        return true;
+    }
     let r = input.get("tool_response");
     r.and_then(|r| r.get("is_error")).and_then(Value::as_bool).unwrap_or(false)
         || r.and_then(|r| r.get("interrupted")).and_then(Value::as_bool).unwrap_or(false)

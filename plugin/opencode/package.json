@@ -1,0 +1,18 @@
+{
+  "name": "opencode-parlar",
+  "version": "0.1.10",
+  "description": "Voice conversation mode for OpenCode (parlar)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": ["src"],
+  "peerDependencies": {
+    "@opencode/plugin": "*",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  }
+}

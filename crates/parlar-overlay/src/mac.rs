@@ -411,6 +411,8 @@ fn harness_name(h: parlar::proto::Harness) -> &'static str {
     match h {
         parlar::proto::Harness::Claude => "claude",
         parlar::proto::Harness::Codex => "codex",
+        parlar::proto::Harness::Opencode => "opencode",
+        parlar::proto::Harness::Antigravity => "antigravity",
         parlar::proto::Harness::Other => "other",
     }
 }

@@ -388,6 +388,7 @@ async fn serve(cli: Cli) -> Result<()> {
         }
         listen::spawn(frames, cfg, playing, echo, tx)?;
         let (state, lvl, daemon) = (d.state.clone(), user_level.clone(), d.clone());
+        let chime_player = kokoro.as_ref().map(|(_, p)| p.clone());
         tokio::spawn(async move {
             while let Some(h) = rx.recv().await {
                 match h {
@@ -418,20 +419,35 @@ async fn serve(cli: Cli) -> Result<()> {
                         state.lock().await.barge().store(true, Ordering::SeqCst);
                     }
                     listen::Heard::Turn { text, heard } => {
-                        let ack = {
+                        let (control_speak, ack, should_chime) = {
                             let mut st = state.lock().await;
                             st.set_listening(false);
-                            match st.deliver_spoken(text.clone(), heard) {
-                                Some(id) => {
-                                    eprintln!("heard u{id}: {text}");
-                                    st.busy_ack(&text)
+                            match st.handle_voice_control(&text) {
+                                daemon::ControlReply::Handled { speak } => {
+                                    eprintln!("voice command: {text}");
+                                    (speak, None, false)
                                 }
-                                None => {
-                                    eprintln!("heard (dropped, voice mode off): {text}");
-                                    None
-                                }
+                                daemon::ControlReply::PassThrough => match st.deliver_spoken(text.clone(), heard) {
+                                    Some(id) => {
+                                        eprintln!("heard u{id}: {text}");
+                                        let queued = st.focused_queued() && !st.voice_off();
+                                        let ack = st.busy_ack(&text);
+                                        let chime = queued && ack.is_none();
+                                        (None, ack, chime)
+                                    }
+                                    None => {
+                                        eprintln!("heard (dropped, voice mode off): {text}");
+                                        (None, None, false)
+                                    }
+                                },
                             }
                         };
+                        if let Some(line) = control_speak {
+                            daemon.announce(line).await;
+                        }
+                        if should_chime && let Some(p) = &chime_player {
+                            p.chime();
+                        }
                         if let Some(ack) = ack {
                             daemon.acknowledge(ack).await;
                         }
@@ -772,17 +788,7 @@ fn service() -> Result<()> {
         getuid()
     };
     let domain = format!("gui/{uid}");
-    // a reinstall replaces the running agent
-    let _ =
-        std::process::Command::new("launchctl").args(["bootout", &format!("{domain}/dev.agent-sh.parlard")]).output();
-    let ok = std::process::Command::new("launchctl")
-        .arg("bootstrap")
-        .arg(&domain)
-        .arg(&plist)
-        .status()
-        .context("run launchctl")?
-        .success();
-    if !ok {
+    if !launchctl_reload(&domain, "dev.agent-sh.parlard", &plist)? {
         bail!("launchctl bootstrap {} failed", plist.display());
     }
     println!("{} runs {} at login (launchd, {domain})", plist.display(), exe.display());
@@ -812,21 +818,35 @@ fn service() -> Result<()> {
                 log = log.display()
             ),
         )?;
-        let _ = std::process::Command::new("launchctl")
-            .args(["bootout", &format!("{domain}/dev.agent-sh.parlar-overlay")])
-            .output();
-        let ok = std::process::Command::new("launchctl")
-            .arg("bootstrap")
-            .arg(&domain)
-            .arg(&plist)
-            .status()
-            .context("run launchctl")?
-            .success();
-        if !ok {
+        if !launchctl_reload(&domain, "dev.agent-sh.parlar-overlay", &plist)? {
             eprintln!("the indicator's launchd agent did not load ({}); run parlar-overlay by hand", plist.display());
         } else {
             println!("the indicator runs at login too ({})", plist.display());
         }
     }
     Ok(())
+}
+
+/// Replace a running launchd user agent. `bootout` returns before launchd finishes tearing down
+/// the old job, so a brief retry on `bootstrap` avoids transient EIO (code 5) errors on reinstall.
+#[cfg(target_os = "macos")]
+fn launchctl_reload(domain: &str, label: &str, plist: &std::path::Path) -> Result<bool> {
+    use anyhow::Context;
+    let _ = std::process::Command::new("launchctl").args(["bootout", &format!("{domain}/{label}")]).output();
+    for attempt in 0..8 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let ok = std::process::Command::new("launchctl")
+            .arg("bootstrap")
+            .arg(domain)
+            .arg(plist)
+            .status()
+            .context("run launchctl")?
+            .success();
+        if ok {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

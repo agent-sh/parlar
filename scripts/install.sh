@@ -30,6 +30,7 @@ T=$ROOT/target/release
 
 install -d "$BIN"
 install -m 755 "$T/parlar" "$T/parlard" "$BIN/"
+[ -f "$T/parlar-overlay" ] && install -m 755 "$T/parlar-overlay" "$BIN/"
 # macOS: libmoonshine is linked in and ONNX Runtime sits next to the binaries (or fetch installs it)
 [ -f "$T/libonnxruntime.1.23.0.dylib" ] && install -m 644 "$T/libonnxruntime.1.23.0.dylib" "$BIN/"
 
@@ -61,8 +62,13 @@ cat > "$MARKET/codex/.agents/plugins/marketplace.json" <<JSON
   "plugins": [{ "name": "parlar", "source": "./parlar" }]
 }
 JSON
-# Muse installs a plugin straight from a path, so no marketplace file is needed.
+# Muse and Antigravity install a plugin straight from a path, so no marketplace file is needed.
 plugin muse "$MARKET/muse/parlar"
+plugin antigravity "$MARKET/antigravity/parlar"
+# OpenCode loads a local plugin directory directly and talks to parlard over its socket.
+rm -rf "$MARKET/opencode/parlar"
+mkdir -p "$MARKET/opencode/parlar"
+cp -R "$ROOT/plugin/opencode/." "$MARKET/opencode/parlar/"
 
 # libmoonshine (pinned, sha256 checked) and the models, into $DATA/parlar
 "$BIN/parlard" fetch
@@ -99,6 +105,14 @@ Muse:
   muse plugins approve parlar
   Approve any capability still listed as review_needed by: muse plugins inspect parlar
   Then start a new muse session and run /parlar:talk.
+
+OpenCode:
+  Add "$MARKET/opencode/parlar" to "plugins" in ~/.config/opencode/opencode.json,
+  then run /parlar:talk (or /parlar to open the voice panel).
+
+Antigravity:
+  agy plugin install "$MARKET/antigravity/parlar"
+  Then run the parlar-talk skill (or say "switch session" from another harness).
 
 GNOME indicator (Wayland picks up new extensions after you log out and back in):
   gnome-extensions enable parlar@avifenesh

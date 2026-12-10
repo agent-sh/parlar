@@ -1,0 +1,44 @@
+{
+  "parlar": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/parlar hook session-start --harness antigravity",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/parlar hook prompt --harness antigravity",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/parlar hook pre-tool --harness antigravity",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/parlar hook post-tool --harness antigravity",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./bin/parlar hook stop-wait --harness antigravity",
+        "timeout": 86400
+      }
+    ]
+  }
+}

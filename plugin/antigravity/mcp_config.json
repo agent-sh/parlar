@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "parlar": {
+      "command": "./bin/parlar",
+      "args": [
+        "mcp",
+        "--harness",
+        "antigravity"
+      ]
+    }
+  }
+}

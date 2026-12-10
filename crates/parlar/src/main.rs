@@ -18,6 +18,8 @@ struct Cli {
 enum HarnessArg {
     Claude,
     Codex,
+    Opencode,
+    Antigravity,
     Other,
 }
 
@@ -26,6 +28,8 @@ impl From<HarnessArg> for Harness {
         match h {
             HarnessArg::Claude => Harness::Claude,
             HarnessArg::Codex => Harness::Codex,
+            HarnessArg::Opencode => Harness::Opencode,
+            HarnessArg::Antigravity => Harness::Antigravity,
             HarnessArg::Other => Harness::Other,
         }
     }
